@@ -3,6 +3,7 @@
   "version": "9.0.0",
   "description": "Select a video in ios",
   "main": "dist/esm/index.js",
+  "module": "dist/esm/index.js",
   "types": "dist/esm/index.d.ts",
   "scripts": {
     "build": "npm run clean && tsc",
@@ -11,7 +12,9 @@
     "verify:ios": "xcodebuild -scheme AthleticnetCapacitorChooseVideo -destination generic/platform=iOS",
     "prepublishOnly": "npm run build",
     "ppatch": "npm version patch && npm publish",
-    "pminor": "npm version minor && npm publish"
+    "pminor": "npm version minor && npm publish",
+    "verify:android": "cd android && ./gradlew clean build test && cd ..",
+    "verify": "npm run verify:ios && npm run verify:android && npm run build"
   },
   "author": "Ben Thomas",
   "license": "MIT",

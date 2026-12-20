@@ -5,7 +5,7 @@ Select a video with Capacitor
 The iOS side ships as both a Swift package (`Package.swift`) and a CocoaPods spec
 (`AthleticnetCapacitorChooseVideo.podspec`), so it works with either dependency manager:
 
-- **Swift Package Manager** (Capacitor 8 default): `npx cap sync ios` picks up `Package.swift` from
+- **Swift Package Manager** (Capacitor 8+ default): `npx cap sync ios` picks up `Package.swift` from
   `node_modules` and adds the plugin to your app's `CapApp-SPM` package. Nothing else to configure.
 - **CocoaPods**: `npx cap sync ios` adds the pod from the podspec as before.
 
@@ -20,3 +20,4 @@ The iOS side ships as both a Swift package (`Package.swift`) and a CocoaPods spe
 - Use v6.0.0 with Capacitor 6
 - Use v7.0.0 with Capacitor 7
 - Use v8.x with Capacitor 8 (iOS via SPM or CocoaPods)
+- Use v9.x with Capacitor 9
