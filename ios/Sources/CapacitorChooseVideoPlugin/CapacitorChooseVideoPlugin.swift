@@ -2,117 +2,147 @@ import Foundation
 import UIKit
 import Capacitor
 import Photos
+import PhotosUI
+import UniformTypeIdentifiers
 
 /**
  * Please read the Capacitor iOS Plugin Development Guide
  * here: https://capacitorjs.com/docs/plugins/ios
  */
 @objc(CapacitorChooseVideo)
-public class CapacitorChooseVideo: CAPPlugin, CAPBridgedPlugin, UIImagePickerControllerDelegate, UINavigationControllerDelegate, UIPopoverPresentationControllerDelegate {
-  public let identifier = "CapacitorChooseVideo"
-  public let jsName = "CapacitorChooseVideo"
-  public let pluginMethods: [CAPPluginMethod] = [
-    CAPPluginMethod(name: "echo", returnType: CAPPluginReturnPromise),
-    CAPPluginMethod(name: "getVideo", returnType: CAPPluginReturnPromise),
-    CAPPluginMethod(name: "requestFilesystemAccess", returnType: CAPPluginReturnPromise)
-  ]
+public class CapacitorChooseVideo: CAPPlugin, CAPBridgedPlugin, PHPickerViewControllerDelegate, UIAdaptivePresentationControllerDelegate {
+    public let identifier = "CapacitorChooseVideo"
+    public let jsName = "CapacitorChooseVideo"
+    public let pluginMethods: [CAPPluginMethod] = [
+        CAPPluginMethod(name: "echo", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "getVideo", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "requestFilesystemAccess", returnType: CAPPluginReturnPromise)
+    ]
 
-  var imagePicker: UIImagePickerController?
-  var call: CAPPluginCall?
-  var videoURL: NSURL?
+    private static let cancelMessage = "User cancelled photos app"
+    private static let cacheFolder = "choose-video"
 
-  @objc func echo(_ call: CAPPluginCall) {
-      print("in echo");
-      let value = call.getString("value") ?? ""
-      call.resolve([
-          "value": value
-      ])
-  }
-  
-  @objc func requestFilesystemAccess(_ call: CAPPluginCall) {
-    print("in requestFilesystemAccess")
-      DispatchQueue.main.async {
-        let photoAuthorizationStatus = PHPhotoLibrary.authorizationStatus()
-        if photoAuthorizationStatus == .notDetermined {
-          // Access has not been determined.
-          PHPhotoLibrary.requestAuthorization({ (newStatus) in
-              if (newStatus == PHAuthorizationStatus.authorized) {
-                call.resolve([
-                    "hasPermission": true
-                ])
-              }
-              else {
-                call.reject("User denied access to photos");
-              }
-          })
-        }
-        if photoAuthorizationStatus == .restricted || photoAuthorizationStatus == .denied {
-          print("User denied access to photos")
-          call.reject("User denied access to photos");
-          return
-        }
+    /// The pending getVideo call. Cleared as soon as it is resolved or rejected, so it settles once.
+    private var pendingCall: CAPPluginCall?
 
+    @objc func echo(_ call: CAPPluginCall) {
+        let value = call.getString("value") ?? ""
         call.resolve([
-            "hasPermission": true
+            "value": value
         ])
-      }
-  }
-
-  @objc func getVideo(_ call: CAPPluginCall) {
-    self.call = call;
-    DispatchQueue.main.async {
-      self.imagePicker = UIImagePickerController();
-      self.imagePicker!.delegate = self;
     }
-    
-    self.showVideos(call);
-  }
-    
-  func showVideos(_ call: CAPPluginCall) {
-    DispatchQueue.main.async {
-      let photoAuthorizationStatus = PHPhotoLibrary.authorizationStatus()
-      if photoAuthorizationStatus == .restricted || photoAuthorizationStatus == .denied {
-        call.reject("User denied access to photos")
-        return
-      }
 
-      self.configurePicker()
-
-      self.imagePicker!.sourceType = .photoLibrary
-      self.imagePicker!.mediaTypes = ["public.movie"]
-
-      self.bridge?.viewController?.present(self.imagePicker!, animated: true, completion: nil)
+    @objc func requestFilesystemAccess(_ call: CAPPluginCall) {
+        let status = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+        switch status {
+        case .authorized, .limited:
+            call.resolve(["hasPermission": true])
+        case .notDetermined:
+            PHPhotoLibrary.requestAuthorization(for: .readWrite) { newStatus in
+                if newStatus == .authorized || newStatus == .limited {
+                    call.resolve(["hasPermission": true])
+                } else {
+                    call.reject("User denied access to photos")
+                }
+            }
+        default:
+            call.reject("User denied access to photos")
+        }
     }
-  }
-    
-  private func configurePicker() {
-    self.imagePicker!.modalPresentationStyle = .popover
-    self.imagePicker!.popoverPresentationController?.delegate = self
-    self.setCenteredPopover(self.imagePicker!)
-  }
-    // TODO: This function isn't being called. The popup comes up and all is good, but I need
-    // TODO: to figure out how to get this controller function to be called.
-  public func imagePickerController(
-    _ picker: UIImagePickerController,
-    didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey : Any]
-  ) {
-    print("in imagePickerController");
-    videoURL = info[UIImagePickerController.InfoKey(rawValue: "UIImagePickerControllerMediaURL")] as? NSURL
-    print("info");
-    print(videoURL as Any)
-    dump(info);
-    call?.resolve([
-      "path" : videoURL?.absoluteString as Any
-    ])
-    picker.dismiss(animated: true, completion: nil)
-  }
 
-  public func imagePickerControllerDidCancel(_ picker: UIImagePickerController) {
-    picker.dismiss(animated: true)
-    self.call?.reject("User cancelled photos app")
-  }
-  
-  public func popoverPresentationControllerDidDismissPopover(_ popoverPresentationController: UIPopoverPresentationController) {
-    self.call?.reject("User cancelled photos app")
-  }
+    /// Opens the system photo picker for videos. It needs no photo library permission.
+    @objc func getVideo(_ call: CAPPluginCall) {
+        DispatchQueue.main.async {
+            guard let viewController = self.bridge?.viewController else {
+                call.reject("Unable to show the video picker")
+                return
+            }
+
+            // A call still waiting from an earlier picker is abandoned.
+            self.settle { $0.reject(Self.cancelMessage) }
+            self.pendingCall = call
+
+            var config = PHPickerConfiguration()
+            config.filter = .videos
+            config.selectionLimit = 1
+            // Converts HEVC to H.264 when needed, like UIImagePickerController did, so uploads stay playable everywhere.
+            config.preferredAssetRepresentationMode = .compatible
+
+            let picker = PHPickerViewController(configuration: config)
+            picker.delegate = self
+            picker.presentationController?.delegate = self
+            viewController.present(picker, animated: true)
+        }
+    }
+
+    public func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
+        picker.dismiss(animated: true)
+
+        guard let provider = results.first?.itemProvider,
+              provider.hasItemConformingToTypeIdentifier(UTType.movie.identifier) else {
+            settle { $0.reject(Self.cancelMessage) }
+            return
+        }
+
+        provider.loadFileRepresentation(forTypeIdentifier: UTType.movie.identifier) { [weak self] url, error in
+            guard let self = self else { return }
+            // The system deletes `url` when this handler returns, so copy it now.
+            do {
+                guard let url = url else {
+                    throw error ?? CocoaError(.fileReadUnknown)
+                }
+                let copy = try self.copyToTemporaryFolder(url)
+                self.settle { $0.resolve(["path": copy.absoluteString]) }
+            } catch {
+                CAPLog.print("CapacitorChooseVideo: could not copy picked video: \(error)")
+                self.settle { $0.reject("Could not read the chosen video", nil, error) }
+            }
+        }
+    }
+
+    /// Swiping the picker down does not always call `picker(_:didFinishPicking:)`.
+    public func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
+        settle { $0.reject(Self.cancelMessage) }
+    }
+
+    /// Resolves or rejects the pending call once. Runs right away on the main thread, otherwise hops to it.
+    private func settle(_ finish: @escaping (CAPPluginCall) -> Void) {
+        let run = {
+            guard let call = self.pendingCall else { return }
+            self.pendingCall = nil
+            finish(call)
+        }
+        if Thread.isMainThread {
+            run()
+        } else {
+            DispatchQueue.main.async(execute: run)
+        }
+    }
+
+    /// Copies the picked video to tmp/choose-video/<uuid>/<original name>. Folders older than a day are removed.
+    private func copyToTemporaryFolder(_ source: URL) throws -> URL {
+        let fileManager = FileManager.default
+        let root = fileManager.temporaryDirectory.appendingPathComponent(Self.cacheFolder, isDirectory: true)
+        deleteOldPicks(in: root)
+
+        let folder = root.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try fileManager.createDirectory(at: folder, withIntermediateDirectories: true)
+        let destination = folder.appendingPathComponent(source.lastPathComponent)
+        try fileManager.copyItem(at: source, to: destination)
+        return destination
+    }
+
+    private func deleteOldPicks(in root: URL) {
+        let fileManager = FileManager.default
+        guard let folders = try? fileManager.contentsOfDirectory(at: root, includingPropertiesForKeys: [.creationDateKey]) else {
+            return
+        }
+        let cutoff = Date().addingTimeInterval(-24 * 60 * 60)
+        for folder in folders {
+            let created = (try? folder.resourceValues(forKeys: [.creationDateKey]))?.creationDate ?? .distantPast
+            if created < cutoff {
+                try? fileManager.removeItem(at: folder)
+            }
+        }
+    }
 }

@@ -1,15 +1,28 @@
 package net.athletic.app.capacitorChooseVideo;
 
 import android.Manifest;
-import android.content.Context;
+import android.app.Activity;
+import android.content.ContentResolver;
 import android.content.Intent;
 import android.database.Cursor;
 import android.net.Uri;
 import android.os.Build;
-import android.provider.MediaStore;
+import android.provider.OpenableColumns;
 import android.util.Log;
+import android.webkit.MimeTypeMap;
 
 import androidx.activity.result.ActivityResult;
+import androidx.activity.result.PickVisualMediaRequest;
+import androidx.activity.result.contract.ActivityResultContracts;
+
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 
 import com.getcapacitor.JSObject;
 import com.getcapacitor.PermissionState;
@@ -41,7 +54,10 @@ import com.getcapacitor.annotation.ActivityCallback;
         }
 )
 public class CapacitorChooseVideo extends Plugin {
-  static final int REQUEST_VIDEO_PICK = 1000;
+  private static final String TAG = "CapacitorChooseVideo";
+  private static final String CACHE_DIR = "choose-video";
+
+  private final ExecutorService copyExecutor = Executors.newSingleThreadExecutor();
 
   @PluginMethod()
   public void echo(PluginCall call) {
@@ -54,11 +70,7 @@ public class CapacitorChooseVideo extends Plugin {
 
   @PluginMethod()
   public void getVideo(PluginCall call) {
-    if (getPermissionState("camera") != PermissionState.GRANTED) {
-      requestPermissionForAlias("camera", call, "openVideosPermsCallback");
-    } else {
-      openVideos(call);
-    }
+    openVideos(call);
   }
 
   @PluginMethod()
@@ -79,8 +91,12 @@ public class CapacitorChooseVideo extends Plugin {
   }
 
   public void openVideos(final PluginCall call) {
-    Intent intent = new Intent(Intent.ACTION_PICK);
-    intent.setType("video/*");
+    // The system Photo Picker needs no storage or media permission. On devices without it,
+    // the contract falls back to the document picker.
+    PickVisualMediaRequest request = new PickVisualMediaRequest.Builder()
+        .setMediaType(ActivityResultContracts.PickVisualMedia.VideoOnly.INSTANCE)
+        .build();
+    Intent intent = new ActivityResultContracts.PickVisualMedia().createIntent(getContext(), request);
     startActivityForResult(call, intent, "processPickedVideo");
   }
 
@@ -94,44 +110,101 @@ public class CapacitorChooseVideo extends Plugin {
   }
 
   @ActivityCallback
-  public void processPickedVideo(PluginCall call, ActivityResult data) {
-    if (data == null) {
-      call.reject("No video picked");
+  public void processPickedVideo(PluginCall call, ActivityResult result) {
+    Intent data = result.getData();
+    Uri uri = data == null ? null : data.getData();
+    if (result.getResultCode() != Activity.RESULT_OK || uri == null) {
+      call.reject("User cancelled photos app");
       return;
     }
 
-    Uri u = data.getData().getData();
-
-    JSObject ret = new JSObject();
-    ret.put("path", "file://" + this.getRealPathFromURI(getContext(), u));
-
-    call.resolve(ret);
+    // Videos can be large: copy off the main thread.
+    copyExecutor.execute(() -> {
+      try {
+        File copy = copyToCache(uri);
+        JSObject ret = new JSObject();
+        ret.put("path", Uri.fromFile(copy).toString());
+        call.resolve(ret);
+      } catch (Exception e) {
+        Log.e(TAG, "Could not copy picked video", e);
+        call.reject("Could not read the chosen video", e);
+      }
+    });
   }
 
-  private String getRealPathFromURI(Context context, Uri contentUri) {
-    Cursor cursor = null;
-    try {
-      String[] proj = { MediaStore.Images.Media.DATA };
-      cursor = context.getContentResolver().query(contentUri,  proj, null, null, null);
-      int column_index = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.DATA);
-      cursor.moveToFirst();
-      return cursor.getString(column_index);
+  /**
+   * Copies the picked content URI into the app cache, so the app gets a plain file:// path it
+   * can read and upload. Each pick gets its own folder; folders older than a day are removed.
+   */
+  private File copyToCache(Uri uri) throws IOException {
+    ContentResolver resolver = getContext().getContentResolver();
+    File root = new File(getContext().getCacheDir(), CACHE_DIR);
+    deleteOldPicks(root);
+
+    File dir = new File(root, String.valueOf(System.currentTimeMillis()));
+    if (!dir.mkdirs() && !dir.isDirectory()) {
+      throw new IOException("Could not create " + dir);
+    }
+
+    File out = new File(dir, fileNameFor(resolver, uri));
+    try (InputStream in = resolver.openInputStream(uri); OutputStream os = new FileOutputStream(out)) {
+      if (in == null) {
+        throw new IOException("Could not open " + uri);
+      }
+      byte[] buffer = new byte[64 * 1024];
+      int read;
+      while ((read = in.read(buffer)) != -1) {
+        os.write(buffer, 0, read);
+      }
+    }
+    return out;
+  }
+
+  private String fileNameFor(ContentResolver resolver, Uri uri) {
+    String name = null;
+    try (Cursor cursor = resolver.query(uri, new String[] { OpenableColumns.DISPLAY_NAME }, null, null, null)) {
+      if (cursor != null && cursor.moveToFirst()) {
+        name = cursor.getString(0);
+      }
     } catch (Exception e) {
-      Log.e("problem", "getRealPathFromURI Exception : " + e.toString());
-      return "";
-    } finally {
-      if (cursor != null) {
-        cursor.close();
+      Log.w(TAG, "Could not read display name for " + uri, e);
+    }
+    if (name != null) {
+      // Keep only the last path segment and drop characters that are unsafe in file names.
+      name = name.replaceAll("[\\\\/:*?\"<>|]", "_");
+    }
+    if (name == null || name.trim().isEmpty()) {
+      name = "video";
+    }
+    if (!name.contains(".")) {
+      String ext = MimeTypeMap.getSingleton().getExtensionFromMimeType(resolver.getType(uri));
+      name = name + "." + (ext != null ? ext : "mp4");
+    }
+    return name;
+  }
+
+  private void deleteOldPicks(File root) {
+    File[] picks = root.listFiles();
+    if (picks == null) {
+      return;
+    }
+    long cutoff = System.currentTimeMillis() - TimeUnit.DAYS.toMillis(1);
+    for (File pick : picks) {
+      if (pick.lastModified() < cutoff) {
+        deleteRecursively(pick);
       }
     }
   }
 
-  @PermissionCallback
-  private void openVideosPermsCallback(PluginCall call) {
-    if (getPermissionState("camera") == PermissionState.GRANTED) {
-      openVideos(call);
-    } else {
-      call.reject("Permission is required to take a video");
+  private void deleteRecursively(File file) {
+    File[] children = file.listFiles();
+    if (children != null) {
+      for (File child : children) {
+        deleteRecursively(child);
+      }
+    }
+    if (!file.delete()) {
+      Log.w(TAG, "Could not delete " + file);
     }
   }
 
