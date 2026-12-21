@@ -15,6 +15,8 @@ import androidx.activity.result.ActivityResult;
 import androidx.activity.result.PickVisualMediaRequest;
 import androidx.activity.result.contract.ActivityResultContracts;
 
+import org.json.JSONException;
+
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
@@ -24,6 +26,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.Locale;
 
+import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.PermissionState;
 import com.getcapacitor.Plugin;
@@ -48,7 +51,7 @@ import com.getcapacitor.annotation.ActivityCallback;
                         strings = {Manifest.permission.CAMERA}
                 ),
                 @Permission(
-                        alias = "storage",
+                        alias = "photos",
                         strings = {Manifest.permission.READ_EXTERNAL_STORAGE}
                 )
         }
@@ -56,23 +59,69 @@ import com.getcapacitor.annotation.ActivityCallback;
 public class CapacitorChooseVideo extends Plugin {
   private static final String TAG = "CapacitorChooseVideo";
   private static final String CACHE_DIR = "choose-video";
+  private static final String CANCELLED = "CANCELLED";
+  private static final String CAMERA = "camera";
+  private static final String PHOTOS = "photos";
 
   private final ExecutorService copyExecutor = Executors.newSingleThreadExecutor();
-
-  @PluginMethod()
-  public void echo(PluginCall call) {
-    String value = call.getString("value");
-
-    JSObject ret = new JSObject();
-    ret.put("value", value);
-    call.resolve(ret);
-  }
 
   @PluginMethod()
   public void getVideo(PluginCall call) {
     openVideos(call);
   }
 
+  /**
+   * On Android 13+ storage permission can't be granted and isn't needed (the Photo Picker needs none),
+   * so photos is reported as granted and only camera is checked. Earlier versions use the default.
+   */
+  @Override
+  @PluginMethod
+  public void checkPermissions(PluginCall call) {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+      call.resolve(permissionStatus());
+    } else {
+      super.checkPermissions(call);
+    }
+  }
+
+  @Override
+  @PluginMethod
+  public void requestPermissions(PluginCall call) {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+      super.requestPermissions(call);
+      return;
+    }
+    JSArray requested = call.getArray("permissions");
+    boolean wantsCamera = true;
+    if (requested != null) {
+      try {
+        wantsCamera = requested.toList().contains(CAMERA);
+      } catch (JSONException e) {
+        wantsCamera = true;
+      }
+    }
+    if (wantsCamera && getPermissionState(CAMERA) != PermissionState.GRANTED) {
+      requestPermissionForAlias(CAMERA, call, "permissionsCallback");
+    } else {
+      call.resolve(permissionStatus());
+    }
+  }
+
+  @PermissionCallback
+  private void permissionsCallback(PluginCall call) {
+    call.resolve(permissionStatus());
+  }
+
+  /** Android 13+ status: camera as the system reports it, photos always granted. */
+  private JSObject permissionStatus() {
+    JSObject ret = new JSObject();
+    ret.put(CAMERA, getPermissionState(CAMERA).toString());
+    ret.put(PHOTOS, PermissionState.GRANTED.toString());
+    return ret;
+  }
+
+  /** @deprecated Use requestPermissions; kept for apps that still call it. */
+  @Deprecated
   @PluginMethod()
   public void requestFilesystemAccess(PluginCall call) {
     if (android.os.Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -82,8 +131,8 @@ public class CapacitorChooseVideo extends Plugin {
         returnFilesystemAccess(call);
       }
     } else {
-      if (!(getPermissionState("camera") == PermissionState.GRANTED || getPermissionState("storage") == PermissionState.GRANTED)) {
-        requestPermissionForAliases(new String[]{"camera", "storage"}, call, "requestFilesystemAccessPermsCallback");
+      if (!(getPermissionState("camera") == PermissionState.GRANTED || getPermissionState(PHOTOS) == PermissionState.GRANTED)) {
+        requestPermissionForAliases(new String[]{CAMERA, PHOTOS}, call, "requestFilesystemAccessPermsCallback");
       } else {
         returnFilesystemAccess(call);
       }
@@ -114,7 +163,7 @@ public class CapacitorChooseVideo extends Plugin {
     Intent data = result.getData();
     Uri uri = data == null ? null : data.getData();
     if (result.getResultCode() != Activity.RESULT_OK || uri == null) {
-      call.reject("User cancelled photos app");
+      call.reject("User cancelled photos app", CANCELLED);
       return;
     }
 
@@ -124,6 +173,9 @@ public class CapacitorChooseVideo extends Plugin {
         File copy = copyToCache(uri);
         JSObject ret = new JSObject();
         ret.put("path", Uri.fromFile(copy).toString());
+        ret.put("name", copy.getName());
+        ret.put("size", copy.length());
+        ret.put("mimeType", mimeTypeFor(copy, getContext().getContentResolver().getType(uri)));
         call.resolve(ret);
       } catch (Exception e) {
         Log.e(TAG, "Could not copy picked video", e);
@@ -184,6 +236,15 @@ public class CapacitorChooseVideo extends Plugin {
     return stem + "." + (ext != null ? ext.toLowerCase(Locale.ROOT) : "mp4");
   }
 
+  private String mimeTypeFor(File file, String reported) {
+    if (reported != null && reported.startsWith("video/")) {
+      return reported;
+    }
+    String name = file.getName();
+    String fromExt = MimeTypeMap.getSingleton().getMimeTypeFromExtension(name.substring(name.lastIndexOf('.') + 1));
+    return fromExt != null ? fromExt : "video/mp4";
+  }
+
   /** Keeps the name if it is free, otherwise adds a timestamp before the extension. */
   private File uniqueFile(File dir, String name) {
     File file = new File(dir, name);
@@ -196,7 +257,7 @@ public class CapacitorChooseVideo extends Plugin {
 
   @PermissionCallback
   private void requestFilesystemAccessPermsCallback(PluginCall call) {
-    if (getPermissionState("storage") == PermissionState.GRANTED && getPermissionState("camera") == PermissionState.GRANTED) {
+    if (getPermissionState(PHOTOS) == PermissionState.GRANTED && getPermissionState(CAMERA) == PermissionState.GRANTED) {
       returnFilesystemAccess(call);
     } else {
       call.reject("Filesystem and camera permissions are needed");

@@ -1,6 +1,7 @@
 import Foundation
 import UIKit
 import Capacitor
+import AVFoundation
 import Photos
 import PhotosUI
 import UniformTypeIdentifiers
@@ -14,23 +15,64 @@ public class CapacitorChooseVideo: CAPPlugin, CAPBridgedPlugin, PHPickerViewCont
     public let identifier = "CapacitorChooseVideo"
     public let jsName = "CapacitorChooseVideo"
     public let pluginMethods: [CAPPluginMethod] = [
-        CAPPluginMethod(name: "echo", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "getVideo", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "checkPermissions", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "requestPermissions", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "requestFilesystemAccess", returnType: CAPPluginReturnPromise)
     ]
 
     private static let cancelMessage = "User cancelled photos app"
+    private static let cancelCode = "CANCELLED"
 
     /// The pending getVideo call. Cleared as soon as it is resolved or rejected, so it settles once.
     private var pendingCall: CAPPluginCall?
 
-    @objc func echo(_ call: CAPPluginCall) {
-        let value = call.getString("value") ?? ""
-        call.resolve([
-            "value": value
-        ])
+    // MARK: - Permissions
+
+    @objc override public func checkPermissions(_ call: CAPPluginCall) {
+        call.resolve(permissionStatus())
     }
 
+    /// Requests the listed permissions ("camera", "photos"; default both) one after another, then resolves the status.
+    @objc override public func requestPermissions(_ call: CAPPluginCall) {
+        let requested = call.getArray("permissions", String.self) ?? ["camera", "photos"]
+
+        let requestPhotos = {
+            guard requested.contains("photos"), PHPhotoLibrary.authorizationStatus(for: .readWrite) == .notDetermined else {
+                call.resolve(self.permissionStatus())
+                return
+            }
+            PHPhotoLibrary.requestAuthorization(for: .readWrite) { _ in
+                call.resolve(self.permissionStatus())
+            }
+        }
+
+        if requested.contains("camera"), AVCaptureDevice.authorizationStatus(for: .video) == .notDetermined {
+            AVCaptureDevice.requestAccess(for: .video) { _ in requestPhotos() }
+        } else {
+            requestPhotos()
+        }
+    }
+
+    private func permissionStatus() -> [String: String] {
+        let camera: String
+        switch AVCaptureDevice.authorizationStatus(for: .video) {
+        case .authorized: camera = "granted"
+        case .notDetermined: camera = "prompt"
+        default: camera = "denied"
+        }
+
+        let photos: String
+        switch PHPhotoLibrary.authorizationStatus(for: .readWrite) {
+        case .authorized, .limited: photos = "granted"
+        case .notDetermined: photos = "prompt"
+        default: photos = "denied"
+        }
+
+        return ["camera": camera, "photos": photos]
+    }
+
+    /// Deprecated: use requestPermissions. Kept for apps that still call it.
     @objc func requestFilesystemAccess(_ call: CAPPluginCall) {
         let status = PHPhotoLibrary.authorizationStatus(for: .readWrite)
         switch status {
@@ -58,7 +100,7 @@ public class CapacitorChooseVideo: CAPPlugin, CAPBridgedPlugin, PHPickerViewCont
             }
 
             // A call still waiting from an earlier picker is abandoned.
-            self.settle { $0.reject(Self.cancelMessage) }
+            self.settle { $0.reject(Self.cancelMessage, Self.cancelCode) }
             self.pendingCall = call
 
             var config = PHPickerConfiguration()
@@ -79,7 +121,7 @@ public class CapacitorChooseVideo: CAPPlugin, CAPBridgedPlugin, PHPickerViewCont
 
         guard let provider = results.first?.itemProvider,
               provider.hasItemConformingToTypeIdentifier(UTType.movie.identifier) else {
-            settle { $0.reject(Self.cancelMessage) }
+            settle { $0.reject(Self.cancelMessage, Self.cancelCode) }
             return
         }
 
@@ -91,7 +133,15 @@ public class CapacitorChooseVideo: CAPPlugin, CAPBridgedPlugin, PHPickerViewCont
                     throw error ?? CocoaError(.fileReadUnknown)
                 }
                 let copy = try self.copyToTemporaryFolder(url, suggestedName: provider.suggestedName)
-                self.settle { $0.resolve(["path": copy.absoluteString]) }
+                let size = (try FileManager.default.attributesOfItem(atPath: copy.path)[.size] as? NSNumber)?.intValue ?? 0
+                let mimeType = UTType(filenameExtension: copy.pathExtension)?.preferredMIMEType ?? "video/quicktime"
+                let result: [String: Any] = [
+                    "path": copy.absoluteString,
+                    "name": copy.lastPathComponent,
+                    "size": size,
+                    "mimeType": mimeType
+                ]
+                self.settle { $0.resolve(result) }
             } catch {
                 CAPLog.print("CapacitorChooseVideo: could not copy picked video: \(error)")
                 self.settle { $0.reject("Could not read the chosen video", nil, error) }
@@ -101,7 +151,7 @@ public class CapacitorChooseVideo: CAPPlugin, CAPBridgedPlugin, PHPickerViewCont
 
     /// Swiping the picker down does not always call `picker(_:didFinishPicking:)`.
     public func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
-        settle { $0.reject(Self.cancelMessage) }
+        settle { $0.reject(Self.cancelMessage, Self.cancelCode) }
     }
 
     /// Resolves or rejects the pending call once. Runs right away on the main thread, otherwise hops to it.

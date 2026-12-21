@@ -9,6 +9,24 @@ The iOS side ships as both a Swift package (`Package.swift`) and a CocoaPods spe
   `node_modules` and adds the plugin to your app's `CapApp-SPM` package. Nothing else to configure.
 - **CocoaPods**: `npx cap sync ios` adds the pod from the podspec as before.
 
+# API
+```ts
+import { CapacitorChooseVideo, CANCELLED } from '@athleticnet/capacitor-choose-video';
+
+try {
+  const { path, name, size, mimeType } = await CapacitorChooseVideo.getVideo();
+} catch (e) {
+  if (e.code === CANCELLED) { /* user closed the picker */ }
+}
+
+const status = await CapacitorChooseVideo.requestPermissions({ permissions: ['camera'] });
+// status.camera / status.photos: 'granted' | 'denied' | 'prompt' | 'prompt-with-rationale'
+```
+
+- `getVideo()` needs no permission. It copies the video to a `file://` path (iOS `tmp/`, Android
+  `cache/choose-video/`) that the plugin never deletes.
+- `requestFilesystemAccess()` and `getVideo`'s `value` option are deprecated but still work.
+
 # Making a new update
 1. Make all commits
 2. Run `npm version patch`
