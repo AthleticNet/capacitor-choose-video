@@ -1,18 +1,21 @@
 import { WebPlugin } from '@capacitor/core';
-import { CapacitorChooseVideoPlugin } from './definitions';
+
+import type { CapacitorChooseVideoPlugin, GetVideoResult, PermissionStatus } from './definitions';
 
 export class CapacitorChooseVideoWeb extends WebPlugin implements CapacitorChooseVideoPlugin {
-  async echo(options: { value: string }): Promise<{value: string}> {
-    console.log('ECHO: ', options);
-    return options;
+  async getVideo(): Promise<GetVideoResult> {
+    return { path: '', name: '', size: 0, mimeType: '' };
   }
 
-  async requestFilesystemAccess(): Promise<{hasPermission: boolean}> {
-    return Promise.resolve({'hasPermission': true});
+  async checkPermissions(): Promise<PermissionStatus> {
+    return { camera: 'granted', photos: 'granted' };
   }
 
-  async getVideo(options: { value: string }): Promise<{path: string}> {
-    console.log(options);
-    return Promise.resolve({'path': ''});
+  async requestPermissions(): Promise<PermissionStatus> {
+    return this.checkPermissions();
+  }
+
+  async requestFilesystemAccess(): Promise<{ hasPermission: boolean }> {
+    return { hasPermission: true };
   }
 }

@@ -1,10 +1,9 @@
-import { registerPlugin } from "@capacitor/core";
-import { CapacitorChooseVideoPlugin } from "./definitions";
+import { registerPlugin } from '@capacitor/core';
 
-export * from './definitions';
+import type { CapacitorChooseVideoPlugin } from './definitions';
 
 const CapacitorChooseVideo = registerPlugin<CapacitorChooseVideoPlugin>('CapacitorChooseVideo', {
-  web: () => import('./web').then(m => new m.CapacitorChooseVideoWeb()),
+  web: () => import('./web').then((m) => new m.CapacitorChooseVideoWeb()),
 });
 
 export * from './definitions';
