@@ -184,6 +184,13 @@ public class CapacitorChooseVideo extends Plugin {
     });
   }
 
+  @Override
+  protected void handleOnDestroy() {
+    // Lets a copy in progress finish, then stops the thread so a recreated bridge doesn't leak it.
+    copyExecutor.shutdown();
+    super.handleOnDestroy();
+  }
+
   /**
    * Copies the picked content URI into cache/choose-video/, so the app gets a plain file:// path it
    * can read and upload. Copies are never deleted here: apps may keep the path and upload later

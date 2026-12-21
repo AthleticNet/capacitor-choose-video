@@ -99,7 +99,12 @@ public class CapacitorChooseVideo: CAPPlugin, CAPBridgedPlugin, PHPickerViewCont
                 return
             }
 
-            // A call still waiting from an earlier picker is abandoned.
+            // The picker on screen keeps its call; a second getVideo can't present another one.
+            if viewController.presentedViewController is PHPickerViewController {
+                call.reject("A video picker is already open")
+                return
+            }
+            // A call left over from a picker that is no longer shown is abandoned.
             self.settle { $0.reject(Self.cancelMessage, Self.cancelCode) }
             self.pendingCall = call
 
@@ -119,14 +124,17 @@ public class CapacitorChooseVideo: CAPPlugin, CAPBridgedPlugin, PHPickerViewCont
     public func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
         picker.dismiss(animated: true)
 
+        // Take the call now, so a getVideo started while this video is copying gets its own result.
+        guard let call = pendingCall else { return }
+        pendingCall = nil
+
         guard let provider = results.first?.itemProvider,
               provider.hasItemConformingToTypeIdentifier(UTType.movie.identifier) else {
-            settle { $0.reject(Self.cancelMessage, Self.cancelCode) }
+            call.reject(Self.cancelMessage, Self.cancelCode)
             return
         }
 
-        provider.loadFileRepresentation(forTypeIdentifier: UTType.movie.identifier) { [weak self] url, error in
-            guard let self = self else { return }
+        provider.loadFileRepresentation(forTypeIdentifier: UTType.movie.identifier) { url, error in
             // The system deletes `url` when this handler returns, so copy it now.
             do {
                 guard let url = url else {
@@ -141,10 +149,10 @@ public class CapacitorChooseVideo: CAPPlugin, CAPBridgedPlugin, PHPickerViewCont
                     "size": size,
                     "mimeType": mimeType
                 ]
-                self.settle { $0.resolve(result) }
+                call.resolve(result)
             } catch {
                 CAPLog.print("CapacitorChooseVideo: could not copy picked video: \(error)")
-                self.settle { $0.reject("Could not read the chosen video", nil, error) }
+                call.reject("Could not read the chosen video", nil, error)
             }
         }
     }
