@@ -20,7 +20,6 @@ public class CapacitorChooseVideo: CAPPlugin, CAPBridgedPlugin, PHPickerViewCont
     ]
 
     private static let cancelMessage = "User cancelled photos app"
-    private static let cacheFolder = "choose-video"
 
     /// The pending getVideo call. Cleared as soon as it is resolved or rejected, so it settles once.
     private var pendingCall: CAPPluginCall?
@@ -91,7 +90,7 @@ public class CapacitorChooseVideo: CAPPlugin, CAPBridgedPlugin, PHPickerViewCont
                 guard let url = url else {
                     throw error ?? CocoaError(.fileReadUnknown)
                 }
-                let copy = try self.copyToTemporaryFolder(url)
+                let copy = try self.copyToTemporaryFolder(url, suggestedName: provider.suggestedName)
                 self.settle { $0.resolve(["path": copy.absoluteString]) }
             } catch {
                 CAPLog.print("CapacitorChooseVideo: could not copy picked video: \(error)")
@@ -119,30 +118,26 @@ public class CapacitorChooseVideo: CAPPlugin, CAPBridgedPlugin, PHPickerViewCont
         }
     }
 
-    /// Copies the picked video to tmp/choose-video/<uuid>/<original name>. Folders older than a day are removed.
-    private func copyToTemporaryFolder(_ source: URL) throws -> URL {
+    /// Copies the picked video straight into tmp/, named after the photo (lowercase extension).
+    /// It goes in tmp/ itself, not a subfolder, because apps look for tmp/<file name> when iOS moves
+    /// the app's folders. Copies are not deleted here: apps may keep the path and upload later.
+    private func copyToTemporaryFolder(_ source: URL, suggestedName: String?) throws -> URL {
         let fileManager = FileManager.default
-        let root = fileManager.temporaryDirectory.appendingPathComponent(Self.cacheFolder, isDirectory: true)
-        deleteOldPicks(in: root)
+        let tmp = fileManager.temporaryDirectory
 
-        let folder = root.appendingPathComponent(UUID().uuidString, isDirectory: true)
-        try fileManager.createDirectory(at: folder, withIntermediateDirectories: true)
-        let destination = folder.appendingPathComponent(source.lastPathComponent)
+        let invalid = CharacterSet(charactersIn: "/\\:*?\"<>|")
+        let cleaned = (suggestedName ?? "")
+            .components(separatedBy: invalid).joined(separator: "_")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let stem = cleaned.isEmpty ? source.deletingPathExtension().lastPathComponent : cleaned
+        let ext = source.pathExtension.isEmpty ? "mov" : source.pathExtension.lowercased()
+
+        var destination = tmp.appendingPathComponent(stem).appendingPathExtension(ext)
+        if fileManager.fileExists(atPath: destination.path) {
+            let unique = "\(stem)-\(UUID().uuidString.prefix(8))"
+            destination = tmp.appendingPathComponent(unique).appendingPathExtension(ext)
+        }
         try fileManager.copyItem(at: source, to: destination)
         return destination
-    }
-
-    private func deleteOldPicks(in root: URL) {
-        let fileManager = FileManager.default
-        guard let folders = try? fileManager.contentsOfDirectory(at: root, includingPropertiesForKeys: [.creationDateKey]) else {
-            return
-        }
-        let cutoff = Date().addingTimeInterval(-24 * 60 * 60)
-        for folder in folders {
-            let created = (try? folder.resourceValues(forKeys: [.creationDateKey]))?.creationDate ?? .distantPast
-            if created < cutoff {
-                try? fileManager.removeItem(at: folder)
-            }
-        }
     }
 }

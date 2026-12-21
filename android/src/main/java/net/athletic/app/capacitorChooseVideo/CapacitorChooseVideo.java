@@ -22,7 +22,7 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
-import java.util.concurrent.TimeUnit;
+import java.util.Locale;
 
 import com.getcapacitor.JSObject;
 import com.getcapacitor.PermissionState;
@@ -133,20 +133,18 @@ public class CapacitorChooseVideo extends Plugin {
   }
 
   /**
-   * Copies the picked content URI into the app cache, so the app gets a plain file:// path it
-   * can read and upload. Each pick gets its own folder; folders older than a day are removed.
+   * Copies the picked content URI into cache/choose-video/, so the app gets a plain file:// path it
+   * can read and upload. Copies are never deleted here: apps may keep the path and upload later
+   * (for example after being offline), so cleaning up is left to the app and the system.
    */
   private File copyToCache(Uri uri) throws IOException {
     ContentResolver resolver = getContext().getContentResolver();
-    File root = new File(getContext().getCacheDir(), CACHE_DIR);
-    deleteOldPicks(root);
-
-    File dir = new File(root, String.valueOf(System.currentTimeMillis()));
+    File dir = new File(getContext().getCacheDir(), CACHE_DIR);
     if (!dir.mkdirs() && !dir.isDirectory()) {
       throw new IOException("Could not create " + dir);
     }
 
-    File out = new File(dir, fileNameFor(resolver, uri));
+    File out = uniqueFile(dir, fileNameFor(resolver, uri));
     try (InputStream in = resolver.openInputStream(uri); OutputStream os = new FileOutputStream(out)) {
       if (in == null) {
         throw new IOException("Could not open " + uri);
@@ -160,6 +158,7 @@ public class CapacitorChooseVideo extends Plugin {
     return out;
   }
 
+  /** The picked file's display name, made safe, with a lowercase extension (added from the MIME type if missing). */
   private String fileNameFor(ContentResolver resolver, Uri uri) {
     String name = null;
     try (Cursor cursor = resolver.query(uri, new String[] { OpenableColumns.DISPLAY_NAME }, null, null, null)) {
@@ -170,42 +169,29 @@ public class CapacitorChooseVideo extends Plugin {
       Log.w(TAG, "Could not read display name for " + uri, e);
     }
     if (name != null) {
-      // Keep only the last path segment and drop characters that are unsafe in file names.
-      name = name.replaceAll("[\\\\/:*?\"<>|]", "_");
+      name = name.replaceAll("[\\\\/:*?\"<>|]", "_").trim();
     }
-    if (name == null || name.trim().isEmpty()) {
+    if (name == null || name.isEmpty()) {
       name = "video";
     }
-    if (!name.contains(".")) {
-      String ext = MimeTypeMap.getSingleton().getExtensionFromMimeType(resolver.getType(uri));
-      name = name + "." + (ext != null ? ext : "mp4");
+
+    int dot = name.lastIndexOf('.');
+    String stem = dot > 0 ? name.substring(0, dot) : name;
+    String ext = dot > 0 && dot < name.length() - 1 ? name.substring(dot + 1) : null;
+    if (ext == null) {
+      ext = MimeTypeMap.getSingleton().getExtensionFromMimeType(resolver.getType(uri));
     }
-    return name;
+    return stem + "." + (ext != null ? ext.toLowerCase(Locale.ROOT) : "mp4");
   }
 
-  private void deleteOldPicks(File root) {
-    File[] picks = root.listFiles();
-    if (picks == null) {
-      return;
+  /** Keeps the name if it is free, otherwise adds a timestamp before the extension. */
+  private File uniqueFile(File dir, String name) {
+    File file = new File(dir, name);
+    if (!file.exists()) {
+      return file;
     }
-    long cutoff = System.currentTimeMillis() - TimeUnit.DAYS.toMillis(1);
-    for (File pick : picks) {
-      if (pick.lastModified() < cutoff) {
-        deleteRecursively(pick);
-      }
-    }
-  }
-
-  private void deleteRecursively(File file) {
-    File[] children = file.listFiles();
-    if (children != null) {
-      for (File child : children) {
-        deleteRecursively(child);
-      }
-    }
-    if (!file.delete()) {
-      Log.w(TAG, "Could not delete " + file);
-    }
+    int dot = name.lastIndexOf('.');
+    return new File(dir, name.substring(0, dot) + "-" + System.currentTimeMillis() + name.substring(dot));
   }
 
   @PermissionCallback
