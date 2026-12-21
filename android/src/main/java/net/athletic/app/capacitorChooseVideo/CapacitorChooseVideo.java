@@ -125,13 +125,13 @@ public class CapacitorChooseVideo extends Plugin {
   @PluginMethod()
   public void requestFilesystemAccess(PluginCall call) {
     if (android.os.Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-      if (!(getPermissionState("camera") == PermissionState.GRANTED)) {
-        requestPermissionForAlias("camera", call, "requestFilesystemAccessPermsCameraOnlyCallback");
+      if (!(getPermissionState(CAMERA) == PermissionState.GRANTED)) {
+        requestPermissionForAlias(CAMERA, call, "requestFilesystemAccessPermsCameraOnlyCallback");
       } else {
         returnFilesystemAccess(call);
       }
     } else {
-      if (!(getPermissionState("camera") == PermissionState.GRANTED || getPermissionState(PHOTOS) == PermissionState.GRANTED)) {
+      if (!(getPermissionState(CAMERA) == PermissionState.GRANTED || getPermissionState(PHOTOS) == PermissionState.GRANTED)) {
         requestPermissionForAliases(new String[]{CAMERA, PHOTOS}, call, "requestFilesystemAccessPermsCallback");
       } else {
         returnFilesystemAccess(call);
@@ -273,7 +273,7 @@ public class CapacitorChooseVideo extends Plugin {
 
   @PermissionCallback
   private void requestFilesystemAccessPermsCameraOnlyCallback(PluginCall call) {
-    if (getPermissionState("camera") == PermissionState.GRANTED) {
+    if (getPermissionState(CAMERA) == PermissionState.GRANTED) {
       returnFilesystemAccess(call);
     } else {
       call.reject("Camera permissions are needed");

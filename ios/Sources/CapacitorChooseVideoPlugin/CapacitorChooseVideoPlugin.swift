@@ -187,7 +187,11 @@ public class CapacitorChooseVideo: CAPPlugin, CAPBridgedPlugin, PHPickerViewCont
         let cleaned = (suggestedName ?? "")
             .components(separatedBy: invalid).joined(separator: "_")
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        let stem = cleaned.isEmpty ? source.deletingPathExtension().lastPathComponent : cleaned
+        // suggestedName may already end in a video extension ("IMG_1234.MOV"); drop it so it isn't doubled.
+        let suggestedExt = (cleaned as NSString).pathExtension
+        let hasVideoExt = UTType(filenameExtension: suggestedExt)?.conforms(to: .audiovisualContent) ?? false
+        let named = hasVideoExt ? (cleaned as NSString).deletingPathExtension : cleaned
+        let stem = named.isEmpty ? source.deletingPathExtension().lastPathComponent : named
         let ext = source.pathExtension.isEmpty ? "mov" : source.pathExtension.lowercased()
 
         var destination = tmp.appendingPathComponent(stem).appendingPathExtension(ext)
