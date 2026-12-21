@@ -10,7 +10,7 @@ class CapacitorChooseVideoPluginTests: XCTestCase {
         XCTAssertEqual(plugin.jsName, "CapacitorChooseVideo")
         XCTAssertEqual(
             Set(plugin.pluginMethods.map(\.name)),
-            ["echo", "getVideo", "requestFilesystemAccess"]
+            ["getVideo", "checkPermissions", "requestPermissions", "requestFilesystemAccess"]
         )
     }
 }
