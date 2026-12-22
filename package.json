@@ -23,7 +23,7 @@
   },
   "devDependencies": {
     "@capacitor/android": "^9.0.0",
-    "@capacitor/cli": "^9.0.0",
+    "@capacitor/cli": "^9.2.0",
     "@capacitor/core": "^9.0.0",
     "@capacitor/ios": "^9.0.0",
     "rimraf": "^6.1.0",
